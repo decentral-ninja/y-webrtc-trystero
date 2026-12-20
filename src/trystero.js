@@ -1186,7 +1186,19 @@ const joinRoom = strategy({
   init: config =>
     getRelays(config, defaultRelayUrls, defaultRedundancy).map(url => {
       const client = makeSocket(url, data => {
-        const [msgType, subId, payload, relayMsg] = fromJson(data);
+        // SST: not every server in the list speaks nostr (e.g. BitTorrent trackers answer with an object)
+        let msg;
+        try {
+          msg = fromJson(data);
+        } catch {}
+        if (!Array.isArray(msg)) {
+          if (!client.didWarn) {
+            client.didWarn = true;
+            console.warn(`${libName}: ${url} is not a nostr relay, it answered: ${String(data).slice(0, 200)}`);
+          }
+          return
+        }
+        const [msgType, subId, payload, relayMsg] = msg;
 
         if (msgType !== eventMsgType) {
           const prefix = `${libName}: relay failure from ${client.url} - `;
