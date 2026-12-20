@@ -1,6 +1,9 @@
 {
   "name": "@winstonfassett/y-webrtc-trystero",
   "version": "0.1.0-beta.3",
+  "engines": {
+    "node": "24.x"
+  },
   "description": "y-webrtc fork that uses Trystero for WebRTC connections and end-to-end encryption",
   "author": "Winston Fassett <dev@winstonfassett.com>",
   "license": "MIT",
@@ -120,8 +123,5 @@
   },
   "optionalDependencies": {
     "ws": "^8.14.2"
-  },
-  "engines": {
-    "node": ">=12"
   }
 }
