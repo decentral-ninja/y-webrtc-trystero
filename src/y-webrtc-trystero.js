@@ -9,7 +9,7 @@ import { createMutex } from 'lib0/mutex'
 import { ObservableV2 as ObservableV2Base } from 'lib0/observable'
 import * as random from 'lib0/random'
 
-import { selfId, joinRoom as defaultJoinRoom } from 'trystero'
+import { selfId, joinRoom as defaultJoinRoom } from './trystero.js' // SST: patched trystero 0.21.5
 import * as awarenessProtocol from 'y-protocols/awareness'
 import * as syncProtocol from 'y-protocols/sync'
 
@@ -201,13 +201,13 @@ const sendTrysteroConn = (trysteroConn, encoder) => {
  */
 const broadcastTrysteroConn = (room, m) => {
   log('broadcast message in ', logging.BOLD, room.name, logging.UNBOLD)
-  room.trysteroConns.forEach((conn) => {
-    try {
-      conn.room.provider.sendDocData(m)
-    } catch (e) {
-      console.log('error broadcasting', e)
-    }
-  })
+  // SST: sendDocData without a target already reaches every peer
+  if (!room.trysteroConns.size) return
+  try {
+    room.provider.sendDocData(m)
+  } catch (e) {
+    console.log('error broadcasting', e)
+  }
 }
 
 export class TrysteroConn {
@@ -240,17 +240,15 @@ export class TrysteroConn {
       encoding.writeVarUint8Array(encoder, awarenessProtocol.encodeAwarenessUpdate(awareness, Array.from(awarenessStates.keys())))
       sendTrysteroConn(this, encoder)
     }
-    provider.listenDocData((data, peerId) => {
-      const arr = /** @type {Uint8Array} */ (data)
-      try {
-        const answer = readPeerMessage(this, arr)
-        if (answer !== null) {
-          sendTrysteroConn(this, answer)
-        }
-      } catch (err) {
-        console.log(err)
-      }
-    })
+    // SST: the very first messages can get lost while the data channel opens, so ask again until synced
+    let retries = 5
+    const retryInterval = setInterval(() => {
+      if (this.synced || this.closed || !room.bcconnected || !retries--) return clearInterval(retryInterval)
+      const encoder = encoding.createEncoder()
+      encoding.writeVarUint(encoder, messageSync)
+      syncProtocol.writeSyncStep1(encoder, doc)
+      sendTrysteroConn(this, encoder)
+    }, 2000)
   }
 
   onClose () {
@@ -273,7 +271,11 @@ export class TrysteroConn {
   }
 
   destroy () {
-    // console.log("todo: destroy conn(?)");
+    // SST
+    this.closed = true
+    this.connected = false
+    // remove from room if still present
+    if (this.room.trysteroConns.has(this.remotePeerId)) this.room.trysteroConns.delete(this.remotePeerId)
   }
 }
 
@@ -483,7 +485,9 @@ export class TrysteroDocRoom {
 const openRoom = (doc, provider, name, password) => {
   // there must only be one room
   if (rooms.has(name)) {
-    throw error.create(`A Yjs Doc connected to room "${name}" already exists!`)
+    // SST: replace the room instead of throwing
+    rooms.get(name)?.destroy()
+    console.info(error.create(`A Yjs Doc connected to room "${name}" already exists!`))
   }
   const room = new TrysteroDocRoom(doc, provider, name, password)
   room.connectToDoc()
@@ -573,12 +577,24 @@ export class TrysteroProvider extends ObservableV2Base {
 
     // Create the room with the password
     this.room = openRoom(doc, this, roomName, password)
-    doc.on('destroy', () => this.destroy())
+    this.destroy = this.destroy.bind(this)
+    doc.on('destroy', this.destroy)
 
     // Set up Trystero actions
     const [sendDocData, listenDocData] = trysteroRoom.makeAction('docdata')
     this.sendDocData = sendDocData
     this.listenDocData = listenDocData
+    // SST: trystero keeps only one listener per action, so listen once and answer the peer who sent the message
+    listenDocData((data, peerId) => {
+      if (!this.room) return
+      const conn = this.room.trysteroConns.get(peerId)
+      try {
+        const answer = conn ? readPeerMessage(conn, data) : readMessage(this.room, data, () => {})
+        if (answer !== null) this.sendDocData(encoding.toUint8Array(answer), peerId)
+      } catch (err) {
+        console.log(err)
+      }
+    })
   }
 
   destroy () {
@@ -588,6 +604,7 @@ export class TrysteroProvider extends ObservableV2Base {
       this.room.destroy()
       rooms.delete(this.roomName)
     }
+    if (this.trystero?.leave) this.trystero.leave() // SST: leave the room
     this.emit('destroy', [])
     super.destroy()
   }
